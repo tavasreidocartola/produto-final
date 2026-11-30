@@ -363,7 +363,22 @@ const char PAGINA_HTML[] PROGMEM = R"rawliteral(
         <p>Segure um botão para mover. Solte para parar.</p>
       </div>
 
-      <div class="grid" id="grid" aria-label="Controles de movimento"></div>
+      <div class="grid" id="grid" aria-label="Controles de movimento">
+        <section class="joint" aria-labelledby="junta0">
+          <div class="joint-heading"><svg class="icon" aria-hidden="true"><use href="#shoulder"/></svg><h2 id="junta0">Ombro</h2><span class="joint-state" id="t0">Aguardando</span></div>
+          <div class="actions">
+            <button type="button" class="move hold" data-i="1" data-d="-1" disabled><svg class="icon" aria-hidden="true"><use href="#down"/></svg><span>Descer</span></button>
+            <button type="button" class="move hold" data-i="1" data-d="1" disabled><svg class="icon" aria-hidden="true"><use href="#up"/></svg><span>Subir</span></button>
+          </div>
+        </section>
+        <section class="joint" aria-labelledby="junta1">
+          <div class="joint-heading"><svg class="icon" aria-hidden="true"><use href="#elbow"/></svg><h2 id="junta1">Cotovelo</h2><span class="joint-state" id="t1">Aguardando</span></div>
+          <div class="actions">
+            <button type="button" class="move hold" data-i="2" data-d="-1" disabled><svg class="icon" aria-hidden="true"><use href="#in"/></svg><span>Recolher</span></button>
+            <button type="button" class="move hold" data-i="2" data-d="1" disabled><svg class="icon" aria-hidden="true"><use href="#out"/></svg><span>Estender</span></button>
+          </div>
+        </section>
+      </div>
 
       <div class="speed">
         <div class="speed-heading">
@@ -382,22 +397,26 @@ const char PAGINA_HTML[] PROGMEM = R"rawliteral(
   </main>
   <script>
     const $ = id => document.getElementById(id);
-    const ICONE_JUNTA = ['shoulder', 'elbow'];
-    const ICONES = [
-      ['down', 'up'], ['in', 'out']
-    ];
     const ROTULOS = [
       ['Descer', 'Subir'], ['Recolher', 'Estender']
     ];
-    const icone = id => '<svg class="icon" aria-hidden="true"><use href="#' + id + '"/></svg>';
-
-    let estado = null, segurando = {}, ocupado = false, fila = null, falhas = 0;
+    let segurando = {}, ocupado = false, fila = null, falhas = 0;
 
     function online(ok) {
       falhas = ok ? 0 : falhas + 1;
       const on = ok || (falhas < 3 && $('st').dataset.state === 'online');
       $('st').dataset.state = on ? 'online' : 'offline';
       $('connectionText').textContent = on ? 'Conectado' : 'Desconectado';
+      if (!on) {
+        segurando = {};
+        fila = null;
+        document.querySelectorAll('.hold.on').forEach(b => b.classList.remove('on'));
+        document.querySelectorAll('.joint').forEach(p => {
+          p.dataset.active = false;
+          p.dataset.limited = false;
+          p.querySelector('.joint-state').textContent = 'Aguardando';
+        });
+      }
       $('vel').disabled = !on;
       document.querySelectorAll('.hold').forEach(b => { b.disabled = !on; });
     }
@@ -407,37 +426,28 @@ const char PAGINA_HTML[] PROGMEM = R"rawliteral(
     function enviar(m) {
       if (ocupado) { fila = fila ? fila + ';' + m : m; return; }
       ocupado = true;
-      const ctl = new AbortController(); const to = setTimeout(() => ctl.abort(), 1500);
-      fetch('/cmd?c=' + encodeURIComponent(m), { cache: 'no-store', signal: ctl.signal })
-        .then(r => r.json()).then(s => {
-          if (s.j?.length !== 2 || s.j[0].id !== 1 || s.j[1].id !== 2) {
-            throw new Error('Firmware incompatível');
-          }
-          atualizar(s); online(true);
-        })
-        .catch(() => online(false))
-        .finally(() => { clearTimeout(to); ocupado = false; if (fila) { const f = fila; fila = null; enviar(f); } });
+      const req = new XMLHttpRequest();
+      req.open('GET', '/cmd?c=' + encodeURIComponent(m));
+      req.timeout = 1500;
+      req.setRequestHeader('Cache-Control', 'no-cache');
+      req.onload = () => {
+        try {
+          const s = JSON.parse(req.responseText);
+          if (req.status !== 200 || !Array.isArray(s.j) || s.j.length !== 2 ||
+              s.j[0].id !== 1 || s.j[1].id !== 2) throw new Error('Resposta incompatível');
+          atualizar(s);
+          online(true);
+        } catch (e) { online(false); }
+      };
+      req.onerror = req.ontimeout = () => online(false);
+      req.onloadend = () => {
+        ocupado = false;
+        if (fila) { const f = fila; fila = null; enviar(f); }
+      };
+      req.send();
     }
 
-    function montar(j) {
-      $('grid').replaceChildren(...j.map((motor, i) => {
-        const painel = document.createElement('section');
-        painel.className = 'joint';
-        painel.setAttribute('aria-labelledby', 'junta' + i);
-        painel.innerHTML = `
-          <div class="joint-heading">
-            ${icone(ICONE_JUNTA[i])}<h2 id="junta${i}"></h2><span class="joint-state" id="t${i}">Parado</span>
-          </div>
-          <div class="actions">
-            <button type="button" class="move hold" data-i="${motor.id}" data-d="-1">${icone(ICONES[i][0])}<span></span></button>
-            <button type="button" class="move hold" data-i="${motor.id}" data-d="1">${icone(ICONES[i][1])}<span></span></button>
-          </div>`;
-        painel.querySelector('h2').textContent = motor.n;
-        painel.querySelectorAll('button span').forEach((rotulo, sentido) => {
-          rotulo.textContent = ROTULOS[i][sentido];
-        });
-        return painel;
-      }));
+    function prepararBotoes() {
       document.querySelectorAll('.hold').forEach(b => {
         const i = +b.dataset.i, d = +b.dataset.d;
         const ini = e => {
@@ -456,8 +466,6 @@ const char PAGINA_HTML[] PROGMEM = R"rawliteral(
     }
 
     function atualizar(s) {
-      if (!estado) montar(s.j);
-      estado = s;
       s.j.forEach((x, i) => {
         const t = $('t' + i);
         const painel = t.closest('.joint');
@@ -485,6 +493,7 @@ const char PAGINA_HTML[] PROGMEM = R"rawliteral(
     }, 150);
     document.addEventListener('visibilitychange', () => { if (document.hidden) pararTudo(); });
     window.addEventListener('blur', () => { if (Object.keys(segurando).length) pararTudo(); });
+    prepararBotoes();
     enviar('p');
   </script>
 </body>
